@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>Merry Christmas</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{width:100%;height:100%;overflow:hidden;background:#000}
+  body{touch-action:none;-webkit-tap-highlight-color:transparent;cursor:grab}
+  canvas{display:block;position:fixed;inset:0}
+  .copy{
+    position:fixed;left:0;top:0;padding:max(5vh,24px) max(5vw,20px);
+    pointer-events:none;
+  }
+  .copy .en{
+    font-family:"Georgia","Times New Roman","Songti SC",serif;
+    font-size:clamp(19px,3.1vw,38px);line-height:1.1;letter-spacing:.04em;
+    color:#dfe9e2;text-shadow:0 0 22px rgba(180,255,240,.18);
+    opacity:0;animation:fade 1.6s .5s ease-out forwards;
+  }
+  .copy .cn{
+    margin-top:.85em;font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    font-size:clamp(10px,1.15vw,14px);letter-spacing:.12em;
+    color:#6f8b83;
+    opacity:0;animation:fade 1.6s 1.1s ease-out forwards;
+  }
+  @keyframes fade{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div class="copy">
+  <div class="en">Merry Christmas</div>
+  <div class="cn">2026 · 送给你的圣诞树 🎄</div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var cvs = document.getElementById("c");
+  var ctx = cvs.getContext("2d");
+  var TAU = Math.PI * 2;
+  var FOCAL = 3.4;
+  var PITCH = 0.15, PITC = Math.cos(0.15), PITS = Math.sin(0.15);
+
+  var W = 0, H = 0, DPR = 1, cx = 0, cy = 0, scale = 1;
+  var bgCanvas = null, bgDPR = 1;
+
+  /* ---------------- 发光贴图 ---------------- */
+  function rgba(c, a) { return "rgba(" + c[0] + "," + c[1] + "," + c[2] + "," + a + ")"; }
+  var sprites = {};
+  function sprite(color, coreWhite) {
+    var key = color.join("_") + (coreWhite ? "w" : "");
+    if (sprites[key]) return sprites[key];
+    var S = 64, cv = document.createElement("canvas");
+    cv.width = cv.height = S;
+    var g = cv.getContext("2d");
+    var rg = g.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
+    rg.addColorStop(0, coreWhite ? "rgba(255,255,255,.98)" : rgba(color, 0.9));
+    rg.addColorStop(0.22, rgba(color, coreWhite ? 0.9 : 0.62));
+    rg.addColorStop(0.5, rgba(color, 0.22));
+    rg.addColorStop(1, rgba(color, 0));
+    g.fillStyle = rg;
+    g.fillRect(0, 0, S, S);
+    sprites[key] = cv;
+    return cv;
+  }
+
+  var ICE  = [206, 246, 255];
+  var TEAL = [128, 236, 216];
+  var MINT = [170, 255, 232];
+
+  /* ---------------- 背景（星空） ---------------- */
+  function makeBg() {
+    bgDPR = DPR;
+    bgCanvas = document.createElement("canvas");
+    bgCanvas.width = Math.floor(W * bgDPR);
+    bgCanvas.height = Math.floor(H * bgDPR);
+    var b = bgCanvas.getContext("2d");
+    b.setTransform(bgDPR, 0, 0, bgDPR, 0, 0);
+    b.fillStyle = "#000";
+    b.fillRect(0, 0, W, H);
+
+    var rad = b.createRadialGradient(W * 0.5, H * 0.55, 0, W * 0.5, H * 0.55, Math.max(W, H) * 0.55);
+    rad.addColorStop(0, "rgba(30,90,84,.10)");
+    rad.addColorStop(0.55, "rgba(14,50,54,.05)");
+    rad.addColorStop(1, "rgba(0,0,0,0)");
+    b.fillStyle = rad;
+    b.fillRect(0, 0, W, H);
+
+    var i, x, y, r, a;
+    for (i = 0; i < 200; i++) {
+      x = Math.random() * W;
+      y = Math.random() * H;
+      r = Math.random() * 0.9 + 0.25;
+      a = 0.12 + Math.random() * 0.55;
+      b.fillStyle = "rgba(200,225,235," + a + ")";
+      b.beginPath();
+      b.arc(x, y, r, 0, TAU);
+      b.fill();
+    }
+  }
+
+  /* ---------------- 尺寸 ---------------- */
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth;
+    H = window.innerHeight;
+    cvs.width = Math.floor(W * DPR);
+    cvs.height = Math.floor(H * DPR);
+    cvs.style.width = W + "px";
+    cvs.style.height = H + "px";
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    scale = Math.min(H * 0.63, W * 0.86);
+    cx = W * 0.5;
+    cy = H * 0.86;
+    makeBg();
+  }
+
+  /* ---------------- 粒子构建 ---------------- */
+  var haze = [];      // 圆锥雾状粒子
+  var drift = [];     // 底部外散
+  var ribbon = [];    // 螺旋彩带
+  var falling = [];   // 飘落的碎光
+
+  function buildTree() {
+    haze = []; drift = []; ribbon = []; falling = [];
+
+    /* 圆锥雾：主体积 */
+    for (var i = 0; i < 2600; i++) {
+      var u = 1 - Math.pow(Math.random(), 1.7);        // 偏向底部
+      var y = 0.03 + u * 0.94;
+      var rMax = 0.455 * Math.pow(1 - u, 1.02);
+      var rr = rMax * Math.pow(Math.random(), 0.62);
+      var a = Math.random() * TAU;
+      haze.push({
+        x: Math.cos(a) * rr,
+        z: Math.sin(a) * rr,
+        y: y,
+        c: Math.random() < 0.18 ? TEAL : ICE,
+        s: 0.0026 + Math.random() * 0.0032,
+        a: 0.07 + Math.random() * 0.20,
+        ph: Math.random() * TAU,
+        sp: 0.6 + Math.random() * 1.6
+      });
+    }
+
+    /* 底部外散：树的粒子在底部散开 */
+    for (var j = 0; j < 1200; j++) {
+      var t = Math.pow(Math.random(), 0.55);
+      var yy = 0.14 - t * 0.34 + (Math.random() - 0.5) * 0.08;
+      var rrMax = 0.30 + t * 0.30;
+      var r3 = rrMax * Math.pow(Math.random(), 0.45);
+      var a3 = Math.random() * TAU;
+      drift.push({
+        x: Math.cos(a3) * r3 * 1.15,
+        z: Math.sin(a3) * r3 * 1.15,
+        y: yy,
+        c: Math.random() < 0.3 ? TEAL : ICE,
+        s: 0.0022 + Math.random() * 0.0030,
+        a: 0.05 + Math.random() * 0.17,
+        ph: Math.random() * TAU,
+        sp: 0.5 + Math.random() * 1.5
+      });
+    }
+
+    /* 螺旋彩带 */
+    var N = 4600, turns = 8.2, seed = Math.random() * 10;
+    for (var k = 0; k < N; k++) {
+      var s = k / (N - 1);
+      var y2 = 0.025 + s * 0.955;
+      var baseR = 0.452 * Math.pow(1 - s, 1.03) + 0.004;
+      var wob = 1 + 0.085 * Math.sin(s * 22 + seed) + 0.045 * Math.sin(s * 6.1 + seed * 2);
+      var r2 = baseR * wob;
+      var ang = s * turns * TAU + 0.55 * Math.sin(s * 5.2 + seed);
+
+      var thick = 0.0045 + 0.010 * (1 - s);
+      var offR = (Math.random() - 0.5) * thick * 2;
+      var offY = (Math.random() - 0.5) * thick * 1.6;
+      var offA = (Math.random() - 0.5) * thick * 2;
+
+      /* 主螺旋 + 并行细丝，形成彩带的"缠绕感" */
+      var jitter = 0.55 + 0.45 * Math.abs(Math.sin(s * 42 + seed));
+
+      ribbon.push({
+        x: Math.cos(ang + offA) * (r2 + offR),
+        z: Math.sin(ang + offA) * (r2 + offR),
+        y: y2 + offY,
+        c: Math.random() < 0.22 ? TEAL : MINT,
+        s: 0.0013 + Math.random() * 0.0016,
+        a: (0.30 + Math.random() * 0.70) * jitter * (0.30 + 0.70 * Math.pow(s, 0.55)),
+        ph: Math.random() * TAU,
+        sp: 0.8 + Math.random() * 2.2,
+        depth: 1
+      });
+    }
+
+    /* 飘落碎光 */
+    for (var f = 0; f < 70; f++) {
+      falling.push({
+        x: Math.random() * W,
+        y: Math.random() * H,
+        v: 4 + Math.random() * 18,
+        d: 0.25 + Math.random() * 0.75,
+        r: 0.5 + Math.random() * 1.6,
+        ph: Math.random() * TAU,
+        sw: 0.4 + Math.random() * 1.4
+      });
+    }
+  }
+
+  /* ---------------- 交互 ---------------- */
+  var rotY = 0, spin = 0.16, inertia = 0, dragging = false, lastX = 0;
+
+  function down(e) { dragging = true; inertia = 0; lastX = e.clientX; cvs.style.cursor = "grabbing"; }
+  function move(e) {
+    if (!dragging) return;
+    var dx = e.clientX - lastX;
+    lastX = e.clientX;
+    rotY += dx * 0.006;
+    inertia = dx * 0.006 * 8;
+  }
+  function up() { dragging = false; cvs.style.cursor = "grab"; }
+
+  cvs.addEventListener("pointerdown", down);
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+  window.addEventListener("pointercancel", up);
+  window.addEventListener("resize", function () { resize(); buildTree(); });
+
+  /* ---------------- 绘制 ---------------- */
+  var LAST = 0;
+
+  function project(p, cos, sin, t, boost) {
+    var xr = p.x * cos - p.z * sin;
+    var zr = p.x * sin + p.z * cos;
+    var yr = p.y * PITC - zr * PITS;
+    var zd = p.y * PITS + zr * PITC;
+    var persp = FOCAL / (FOCAL + zd);
+    var sx = cx + xr * persp * scale;
+    var sy = cy - yr * persp * scale;
+    zr = zd;
+    var size = p.s * persp * scale * (p.depth ? 2.8 : 4);
+    var a = p.a * boost * (0.55 + 0.45 * persp);
+    a *= 0.75 + 0.25 * Math.sin(t * p.sp + p.ph);
+    if (p.depth) a *= Math.pow(Math.max(0, 0.5 - zr / 0.95), 1.6) * 2.2;
+    else a *= 0.55 + 0.45 * Math.pow(Math.max(0, 0.5 - zr / 0.95), 1.2) * 2;
+    if (a < 0.02) return;
+    if (a > 1) a = 1;
+    ctx.globalAlpha = a;
+    ctx.drawImage(sprite(p.c, true), sx - size / 2, sy - size / 2, size, size);
+  }
+
+  function drawStar(x, y, R, t) {
+    var pulse = 0.9 + 0.1 * Math.sin(t * 1.8);
+    ctx.globalCompositeOperation = "lighter";
+
+    ctx.globalAlpha = 0.55 * pulse;
+    var hs = R * 4.2;
+    ctx.drawImage(sprite([220, 255, 250], true), x - hs, y - hs, hs * 2, hs * 2);
+
+    var flare = R * (5 + 1.2 * Math.sin(t * 1.3));
+    var lg = ctx.createLinearGradient(x - flare, y, x + flare, y);
+    lg.addColorStop(0, "rgba(200,255,250,0)");
+    lg.addColorStop(0.5, "rgba(235,255,252,.85)");
+    lg.addColorStop(1, "rgba(200,255,250,0)");
+    ctx.fillStyle = lg;
+    ctx.globalAlpha = 0.75 * pulse;
+    ctx.fillRect(x - flare, y - 0.6, flare * 2, 1.2);
+
+    var vg = ctx.createLinearGradient(x, y - flare, x, y + flare);
+    vg.addColorStop(0, "rgba(200,255,250,0)");
+    vg.addColorStop(0.5, "rgba(235,255,252,.85)");
+    vg.addColorStop(1, "rgba(200,255,250,0)");
+    ctx.fillStyle = vg;
+    ctx.fillRect(x - 0.6, y - flare, 1.2, flare * 2);
+
+    ctx.globalAlpha = 1;
+    var core = ctx.createRadialGradient(x, y, 0, x, y, R);
+    core.addColorStop(0, "rgba(255,255,255,1)");
+    core.addColorStop(0.45, "rgba(226,255,250,.95)");
+    core.addColorStop(1, "rgba(180,245,240,0)");
+    ctx.fillStyle = core;
+    ctx.beginPath();
+    ctx.arc(x, y, R, 0, TAU);
+    ctx.fill();
+  }
+
+  function frame(now) {
+    if (!LAST) LAST = now;
+    var dt = Math.min((now - LAST) / 1000, 0.05);
+    LAST = now;
+    var t = now / 1000;
+
+    if (!dragging) {
+      rotY += (spin + inertia) * dt;
+      inertia *= Math.pow(0.002, dt);
+    }
+
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.globalCompositeOperation = "source-over";
+    ctx.globalAlpha = 1;
+    ctx.drawImage(bgCanvas, 0, 0, W, H);
+
+    ctx.globalCompositeOperation = "lighter";
+
+    var cos = Math.cos(rotY), sin = Math.sin(rotY);
+    var i;
+
+    /* 底部核心辉光 */
+    ctx.save();
+    ctx.translate(cx, cy + scale * 0.02);
+    ctx.scale(1, 0.45);
+    var g = ctx.createRadialGradient(0, 0, 0, 0, 0, scale * 0.34);
+    g.addColorStop(0, "rgba(70,190,175,.30)");
+    g.addColorStop(0.45, "rgba(30,100,100,.10)");
+    g.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, scale * 0.34, 0, TAU);
+    ctx.fill();
+    ctx.restore();
+
+    for (i = 0; i < drift.length; i++) project(drift[i], cos, sin, t, 1);
+    for (i = 0; i < haze.length; i++) project(haze[i], cos, sin, t, 1);
+    for (i = 0; i < ribbon.length; i++) project(ribbon[i], cos, sin, t, 1.15);
+
+    drawStar(cx, cy - scale * 1.0 - scale * 0.035, scale * 0.030, t);
+
+    for (i = 0; i < falling.length; i++) {
+      var f = falling[i];
+      f.y += f.v * f.d * dt;
+      f.x += Math.sin(t * f.sw + f.ph) * 0.9;
+      if (f.y > H + 10) { f.y = -10; f.x = Math.random() * W; }
+      var fs = f.r * f.d * 5;
+      ctx.globalAlpha = 0.10 + 0.3 * f.d;
+      ctx.drawImage(sprite(ICE, true), f.x - fs, f.y - fs, fs * 2, fs * 2);
+    }
+
+    ctx.globalCompositeOperation = "source-over";
+    ctx.globalAlpha = 1;
+    requestAnimationFrame(frame);
+  }
+
+  /* ---------------- 启动 ---------------- */
+  resize();
+  buildTree();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
